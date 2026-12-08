@@ -6,9 +6,28 @@
 
 ## 下一段
 
-1. 换上新的定时任务后，看汇总是不是在迪拜 8、12、18 点到，8 点那次有没有带上夜里免打扰时段留下的；新卡片在手机上好不好读。
-2. 用一周：`review` 标注、`eval` 看漏推率和噪声率，按结果调规则和提示词。顺手把 `rules.yaml` 里导师那条的示例地址换成真的（不换的话夜里什么都不推，全留到 8 点），写上 `MAIL_MONITOR_PROFILE`。
+1. 真机：Lark 开发者后台给「通知助手」开 `im:message.reactions:read` 并发布新版本，notify-hub 升到 0.4，`git pull`；`notify-test` 的卡上点 👍 能读回来，下一轮巡检的日志里出现「读到你的反馈」。
+2. 用一周：在卡片上点 👍 👎（或 `review` 标注）、`eval` 看漏推率和噪声率，按结果调规则和提示词。顺手把 `rules.yaml` 里导师那条的示例地址换成真的（不换的话夜里什么都不推，全留到 8 点），写上 `MAIL_MONITOR_PROFILE`。
 3. ChatGPT 订阅版（做法已写在[模型后端](docs/model-backends.md)里，先不急）。
+
+## 2026-12-08 · 在 Lark 卡片上点 👍 👎 反馈，反馈接回判断
+
+**为什么改**
+
+- 原来的设计里有「你标注 → 越用越准」这一环，但只做了一半：标注只能在 Mac 终端里用 `review` 一封封答，Lark 里没有入口；标了也只拿去 `eval` 算准确率，判断新邮件时模型看到的还是它自己以前的判断，不是你的纠正。
+- 真正的卡片按钮要 Mac 上常驻进程接住点击，Mac 睡着点了会报错，所以用表情回应：点一下就行，下次巡检再读。
+
+**改动**
+
+- 推送：经 notify-hub 0.4 的 `send --json` 拿回每张卡的 Lark 消息 id，存进 `messages.lark_message_id`。notify-hub 还是 0.3 时自动退回不带 `--json` 发，推送照常，只是没有反馈；`doctor` 会提示升级。
+- 新的 `feedback.py`：每次巡检先经 `notify-hub reactions` 读最近 14 天（`MAIL_MONITOR_FEEDBACK_DAYS`）推送卡上的表情。👍 = 重要（label yes），👎 = 不用推（label no）；只认人点的，都点了以最后点的为准，取消了就撤回；`review` 标过的不被表情覆盖。新列 `label_source` 记标注来自 lark 还是 review。读不了（没开权限、notify-hub 太旧）只在运行报告里记一条，巡检照常。
+- 记忆：给模型的记忆里多了「收件人反馈过几封重要、几封不重要」，历史邮件写着「当时判断 / 收件人反馈」，再附上你最近纠正过的别的邮件最多 5 封当例子。提示词加一段：你的反馈比模型以前的判断更可信，但真有截止日期或要回复的照样判 yes。
+- `notify-test` 打印测试卡的消息 id 和读表情的命令。
+- 测试 161 个，新加的覆盖表情到标注的规则、整轮巡检读回反馈、取消表情撤回、review 不被覆盖、只看最近几天、读不了不影响巡检、反馈进记忆，以及旧版 notify-hub 的退回。
+
+**升级**
+
+先升 notify-hub（`uv tool upgrade notify-hub`，到 0.4），再在 Lark 开发者后台开 `im:message.reactions:read` 并发布新版本，最后 `git pull`。定时任务不用重装。
 
 ## 2026-10-28 · 汇总按 MAIL_MONITOR_TZ 的钟点发，汇总卡片改版
 

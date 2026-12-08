@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from .claude_cli import ClaudeCLIClient
 from .classify import Classifier, FallbackClassifier, LLMClassifier
 from .config import Settings
+from .feedback import collect_feedback
 from .llm import LLMClient
 from .mailbox import Mailbox, MailboxError
 from .memory import recall
@@ -42,6 +43,7 @@ class RunReport:
     ignored: int = 0
     tagged: int = 0
     relations: int = 0  # 这次新记住（或更新）了几个发件人的身份
+    feedback: int = 0  # 这次从 Lark 读回来几条你点的 👍 👎
     errors: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -53,6 +55,7 @@ class RunReport:
             + f"，忽略 {self.ignored}"
             + (f"，打标签 {self.tagged}" if self.tagged else "")
             + (f"，记住发件人身份 {self.relations} 个" if self.relations else "")
+            + (f"，读到你的反馈 {self.feedback} 条" if self.feedback else "")
             + (f"；错误 {len(self.errors)} 个" if self.errors else "")
         )
 
@@ -119,6 +122,13 @@ async def run_once(
     notifier = notifier or (ConsoleNotifier() if dry_run else build_notifier(settings))
     classifier = classifier or make_classifier(settings)
     run_id = state.start_run()
+
+    if not dry_run:
+        # 先读你在卡片上点的 👍 👎：这一轮判断新邮件时就能用上
+        try:
+            report.feedback = await collect_feedback(state, notifier, days=settings.feedback_days, now=now)
+        except NotifyError as exc:
+            report.errors.append(f"读不了 Lark 上的表情反馈：{exc}")
 
     try:
         async with Mailbox(settings.mailbox_command) as mailbox:
@@ -206,6 +216,7 @@ async def _settle(
     # notify_mode 记的是判断（评测按它算召回）；这封最后是推出去了还是进了汇总，看 pushed 和 to_digest
     mode = decision.notify_mode
     pushed = False
+    lark_message_id: str | None = None
     to_digest = mode == "digest"
     if mode == "instant":
         # 只有规则里写明 urgency: high 的（比如导师）按紧急推，夜里也发。模型判断的紧急只写在消息里：
@@ -217,7 +228,7 @@ async def _settle(
             report.held += 1
         else:
             try:
-                await notifier.send(instant_push(header, decision, settings.timezone, urgent=urgent))
+                lark_message_id = await notifier.send(instant_push(header, decision, settings.timezone, urgent=urgent))
                 pushed = True
                 report.pushed += 1
             except NotifyError as exc:
@@ -228,7 +239,7 @@ async def _settle(
         report.digest_pending += 1
     elif mode == "never":
         report.ignored += 1
-    state.record(header, decision, notify_mode=mode, pushed=pushed, to_digest=to_digest)
+    state.record(header, decision, notify_mode=mode, pushed=pushed, to_digest=to_digest, lark_message_id=lark_message_id)
 
 
 async def send_digest(

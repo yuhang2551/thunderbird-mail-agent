@@ -180,7 +180,7 @@ def test_notify_test_through_notify_hub(tmp_path, monkeypatch, fake_notify_hub):
     runner = CliRunner()
 
     result = runner.invoke(app, ["notify-test"])
-    assert result.exit_code == 0 and "notify-hub：✅ 已推送" in result.output, result.output
+    assert result.exit_code == 0 and "Lark 消息 id om_1" in result.output, result.output
     call = json.loads(log.read_text(encoding="utf-8"))
     assert call["args"][3:5] == ["--level", "normal"]  # notify-hub 收到就发，测试消息不用标紧急
     assert call["args"][-1] == "邮箱监控 Agent 测试消息 ✅"

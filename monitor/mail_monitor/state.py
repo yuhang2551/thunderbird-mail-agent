@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS messages (
   digest_pending INTEGER NOT NULL DEFAULT 0,
   digested_at TEXT,
   label TEXT,
-  labeled_at TEXT
+  labeled_at TEXT,
+  label_source TEXT,
+  lark_message_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS senders (
@@ -74,7 +76,9 @@ CREATE TABLE IF NOT EXISTS meta (
 
 # 旧版本数据库缺的列：打开时补上，数据不丢
 MIGRATIONS: dict[str, dict[str, str]] = {
-    "messages": {"subject_key": "TEXT", "label": "TEXT", "labeled_at": "TEXT"},
+    "messages": {
+        "subject_key": "TEXT", "label": "TEXT", "labeled_at": "TEXT", "label_source": "TEXT", "lark_message_id": "TEXT",
+    },
     "senders": {"relation_source": "TEXT", "relation_updated_at": "TEXT"},
 }
 
@@ -83,6 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_digest ON messages(digest_pending);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_email);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(folder_path, thread_id);
 CREATE INDEX IF NOT EXISTS idx_messages_subject ON messages(account, subject_key);
+CREATE INDEX IF NOT EXISTS idx_messages_label ON messages(labeled_at);
 """
 
 # 发件人身份的来源优先级：你手动设的 > 规则写的 > 模型猜的。低优先级不能覆盖高优先级。
@@ -153,7 +158,14 @@ class State:
         return count
 
     def record(
-        self, header: MessageHeader, decision: Decision, *, notify_mode: str, pushed: bool, to_digest: bool | None = None
+        self,
+        header: MessageHeader,
+        decision: Decision,
+        *,
+        notify_mode: str,
+        pushed: bool,
+        to_digest: bool | None = None,
+        lark_message_id: str | None = None,
     ) -> None:
         """notify_mode 是判断出的推送方式；to_digest 是这封要不要等汇总，不写就看 notify_mode 是不是 digest
         （本该即时推送、赶上免打扰或推送失败的，notify_mode 还是 instant，to_digest=True）。"""
@@ -164,15 +176,15 @@ class State:
             """INSERT OR REPLACE INTO messages
                (id, account, folder_path, thread_id, sender_email, sender_name, subject, subject_key, received_at, first_seen_at,
                 category, needs_action, urgency, deadline, who, what, suggested_action, decided_by, rule_name,
-                notify_mode, pushed_at, digest_pending, digested_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
+                notify_mode, pushed_at, digest_pending, digested_at, lark_message_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
             (
                 header.id, header.account_name, header.folder_path, header.thread_id,
                 header.sender_email, header.sender_name, header.subject, header.subject_key,
                 header.date.isoformat() if header.date else None, now,
                 decision.category, decision.needs_action, decision.urgency, decision.deadline,
                 decision.who, decision.what, decision.suggested_action, decision.decided_by, decision.rule_name,
-                notify_mode, now if pushed else None, 1 if to_digest else 0,
+                notify_mode, now if pushed else None, 1 if to_digest else 0, lark_message_id,
             ),
         )
         self.conn.commit()
@@ -206,15 +218,50 @@ class State:
             f"SELECT * FROM messages WHERE {where} ORDER BY received_at DESC LIMIT ?", (limit,)
         ).fetchall()
 
-    def set_label(self, message_id: str, label: str) -> bool:
-        """记下你对一封邮件的答案：yes = 需要处理，no = 不需要。"""
-        if label not in ("yes", "no"):
-            raise ValueError("label 只能是 yes 或 no")
+    def set_label(self, message_id: str, label: str | None, *, source: str = "review") -> bool:
+        """记下你对一封邮件的答案：yes = 需要处理（重要），no = 不需要；None = 撤回。
+        source：review（终端里 mail-monitor review 标的）或 lark（你在 Lark 推送卡片上点的 👍 👎）。"""
+        if label not in ("yes", "no", None):
+            raise ValueError("label 只能是 yes、no 或 None")
         cur = self.conn.execute(
-            "UPDATE messages SET label = ?, labeled_at = ? WHERE id = ?", (label, utcnow(), message_id)
+            "UPDATE messages SET label = ?, labeled_at = ?, label_source = ? WHERE id = ?",
+            (label, utcnow() if label else None, source if label else None, message_id),
         )
         self.conn.commit()
         return cur.rowcount > 0
+
+    def feedback_candidates(self, since_iso: str) -> list[sqlite3.Row]:
+        """最近推送过、记下了 Lark 消息 id、还能用表情反馈的邮件：没标过的，或者上次就是从 Lark 读来的（你可能改了表情）。
+        终端里 review 标过的不再被表情覆盖。"""
+        return self.conn.execute(
+            """SELECT id, lark_message_id, label, label_source FROM messages
+               WHERE lark_message_id IS NOT NULL AND pushed_at >= ?
+                 AND (label IS NULL OR label_source = 'lark')
+               ORDER BY pushed_at ASC""",
+            (since_iso,),
+        ).fetchall()
+
+    def sender_label_counts(self, email: str, *, exclude_id: str | None = None) -> tuple[int, int]:
+        """这个发件人的邮件里，你标过几封重要、几封不重要。"""
+        row = self.conn.execute(
+            """SELECT COALESCE(SUM(label = 'yes'), 0) AS yes, COALESCE(SUM(label = 'no'), 0) AS no
+               FROM messages WHERE sender_email = ? AND id != ?""",
+            (email.lower(), exclude_id or ""),
+        ).fetchone()
+        return int(row["yes"]), int(row["no"])
+
+    def recent_corrections(self, *, limit: int = 5, exclude_ids: Iterable[str] = ()) -> list[sqlite3.Row]:
+        """你最近纠正过的判断（你标的和当初的判断不一样的），新的在前。给模型当例子：你觉得什么重要、什么不重要。"""
+        exclude = list(exclude_ids)
+        marks = ",".join("?" * len(exclude)) or "''"
+        return self.conn.execute(
+            f"""SELECT * FROM messages
+                WHERE label IS NOT NULL AND decided_by != 'init'
+                  AND NOT (label = 'yes' AND needs_action = 'yes') AND NOT (label = 'no' AND needs_action = 'no')
+                  AND id NOT IN ({marks})
+                ORDER BY labeled_at DESC LIMIT ?""",
+            [*exclude, limit],
+        ).fetchall()
 
     def evaluation(self) -> dict[str, Any]:
         """拿标过的邮件算：需要处理的有没有漏推、即时推送里有多少噪声、各来源判对多少。

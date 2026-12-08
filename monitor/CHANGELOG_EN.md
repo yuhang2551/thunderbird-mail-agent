@@ -6,9 +6,28 @@ Recorded increment by increment: what each step added, how far it was verified o
 
 ## Next
 
-1. With the new scheduled job installed, check that digests arrive at 08:00, 12:00 and 18:00 Dubai time, that the 08:00 one carries what quiet hours held overnight, and whether the new card reads well on the phone.
-2. Use it for a week: label with `review`, check the miss and noise rates with `eval`, and tune the rules and prompt from the results. Along the way, replace the example address in the advisor rule of `rules.yaml` (until then nothing is pushed at night, it all waits for 08:00) and set `MAIL_MONITOR_PROFILE`.
+1. On the Mac: grant 「通知助手」 `im:message.reactions:read` in the Lark developer console and publish a new version, upgrade notify-hub to 0.4, `git pull`; a 👍 on the `notify-test` card reads back, and the next check's log says it read your feedback.
+2. Use it for a week: tap 👍 / 👎 on cards (or label with `review`), check the miss and noise rates with `eval`, and tune the rules and prompt from the results. Along the way, replace the example address in the advisor rule of `rules.yaml` (until then nothing is pushed at night, it all waits for 08:00) and set `MAIL_MONITOR_PROFILE`.
 3. The ChatGPT subscription version (designed in [Model backends](docs/model-backends_EN.md), not urgent).
+
+## 2026-12-08 · 👍 / 👎 feedback on Lark cards, fed back into judging
+
+**Why**
+
+- The design had a "you label it, it gets more accurate" loop, but only half of it was built: labels could only be given one by one in the Mac terminal with `review`, with no way in from Lark; and they only fed `eval`, so when judging new mail the model still saw its own earlier verdicts, not your corrections.
+- Real card buttons need a daemon on the Mac to catch the tap, and a tap while it sleeps fails, so emoji reactions are used instead: one tap, read on the next check.
+
+**Changes**
+
+- Pushing: notify-hub 0.4's `send --json` returns the Lark message id of each card, stored in `messages.lark_message_id`. With notify-hub 0.3 the push falls back to sending without `--json`: pushes work, there is just no feedback; `doctor` suggests the upgrade.
+- New `feedback.py`: every check first reads, through `notify-hub reactions`, the reactions on cards pushed in the last 14 days (`MAIL_MONITOR_FEEDBACK_DAYS`). 👍 = important (label yes), 👎 = no need to push (label no); only people's reactions count, the later one wins when both are there, removing the emoji withdraws the label, and labels from `review` are never overwritten by emoji. A new `label_source` column says whether a label came from lark or review. If reactions cannot be read (permission missing, notify-hub too old), the run report gets one line and the check carries on.
+- Memory: the memory given to the model now says how many of the sender's mails you marked important or not, history lines read "judged then / your feedback", and up to 5 of your recent corrections on other mail come along as examples. The prompt gains a paragraph: your feedback is more trustworthy than the model's earlier verdicts, but a mail with a real deadline or one that needs a reply is still yes.
+- `notify-test` prints the test card's message id and the command to read its reactions.
+- 161 tests; the new ones cover the emoji-to-label rules, reading feedback back in a full check, withdrawing on removal, review labels not being overwritten, the look-back window, read failures not stopping the check, feedback in memory, and the fallback for old notify-hub.
+
+**Upgrading**
+
+Upgrade notify-hub first (`uv tool upgrade notify-hub`, to 0.4), then grant `im:message.reactions:read` in the Lark developer console and publish a new version, then `git pull`. No need to reinstall the scheduled jobs.
 
 ## 2026-10-28 · Digests follow the MAIL_MONITOR_TZ clock, and a new digest card
 

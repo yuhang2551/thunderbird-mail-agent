@@ -165,17 +165,49 @@ def _calls(log):
 
 def test_notify_hub_command_puts_the_title_after_the_options():
     command = NotifyHubNotifier("/x/notify-hub").command(Push(text="t", title="-奇怪的标题", body="b", level="urgent"))
-    assert command == ["/x/notify-hub", "send", "--body", "-", "--level", "urgent", "--source", "mail", "--", "-奇怪的标题"]
+    assert command == [
+        "/x/notify-hub", "send", "--body", "-", "--level", "urgent", "--source", "mail", "--json", "--", "-奇怪的标题"
+    ]
 
 
 async def test_notify_hub_gets_the_body_on_stdin(fake_notify_hub):
     binary, log = fake_notify_hub
     notifier = NotifyHubNotifier(binary)
-    await notifier.send(Push(text="全文", title="导师：周五前交数字", body="需要处理 · 紧急\n期限：周五"))
+    message_id = await notifier.send(Push(text="全文", title="导师：周五前交数字", body="需要处理 · 紧急\n期限：周五"))
     [call] = _calls(log)
-    assert call["args"] == ["send", "--body", "-", "--level", "normal", "--source", "mail", "--", "导师：周五前交数字"]
+    assert call["args"] == ["send", "--body", "-", "--level", "normal", "--source", "mail", "--json", "--", "导师：周五前交数字"]
     assert call["body"] == "需要处理 · 紧急\n期限：周五"
-    assert notifier.last_output == "✅ 已推送"
+    assert message_id == "om_1"  # notify-hub 0.4 交回 Lark 消息 id，以后读表情回应用
+
+
+async def test_old_notify_hub_still_pushes_without_an_id(fake_notify_hub, monkeypatch):
+    binary, log = fake_notify_hub
+    monkeypatch.setenv("FAKE_NOTIFY_HUB_VERSION", "0.3.0")
+    notifier = NotifyHubNotifier(binary)
+    assert await notifier.send(Push.plain("第一条")) is None
+    assert await notifier.send(Push.plain("第二条")) is None
+    calls = _calls(log)
+    assert [("--json" in c["args"]) for c in calls] == [False, False]  # 不认 --json 的那次没写进日志，退回去发了
+    assert notifier.last_output == "✅ 已推送" and notifier.json_ok is False
+
+
+async def test_reactions_are_read_through_notify_hub(fake_notify_hub, monkeypatch):
+    monkeypatch.setenv(
+        "FAKE_NOTIFY_HUB_REACTIONS",
+        json.dumps({"om_1": {"reactions": [{"emoji": "THUMBSUP", "by": "user", "operator_id": "ou_me", "time": "5"}]}}),
+    )
+    notifier = NotifyHubNotifier(fake_notify_hub[0])
+    found = await notifier.reactions(["om_1", "om_2"])
+    assert found["om_1"]["reactions"][0]["emoji"] == "THUMBSUP" and found["om_2"] == {"reactions": []}
+    assert await notifier.reactions([]) == {}
+
+
+@pytest.mark.parametrize(("version", "spec", "message"), [("0.4.0", "denied", "没有权限"), ("0.3.0", "{}", "升级到 0.4")])
+async def test_reactions_failures_raise(fake_notify_hub, monkeypatch, version, spec, message):
+    monkeypatch.setenv("FAKE_NOTIFY_HUB_VERSION", version)
+    monkeypatch.setenv("FAKE_NOTIFY_HUB_REACTIONS", spec)
+    with pytest.raises(NotifyError, match=message):
+        await NotifyHubNotifier(fake_notify_hub[0]).reactions(["om_1"])
 
 
 @pytest.mark.parametrize(
@@ -208,4 +240,4 @@ def test_notify_hub_version_and_local_bin_fallback(fake_notify_hub, tmp_path, mo
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # launchd 里 PATH 没有 ~/.local/bin
     notifier = build_notifier(Settings(notify_backend="notify_hub"))
     assert notifier.name == "notify_hub" and notifier.binary == str(home / ".local" / "bin" / "notify-hub")
-    assert notifier.version() == "notify-hub 0.3.0"
+    assert notifier.version() == "notify-hub 0.4.0"

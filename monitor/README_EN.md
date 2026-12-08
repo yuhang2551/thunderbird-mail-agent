@@ -200,11 +200,22 @@ Why each step is designed this way, and what happens when something fails, is in
 
 Who each model backend sends data to, and how to keep one mailbox away from the model entirely, is in [Model backends](docs/model-backends_EN.md#where-your-data-goes).
 
+## Feedback in Lark: 👍 👎
+
+Each instant-push card stands for one mail. If it was right to push it, tap 👍 on the card; if you did not need it, tap 👎. No typing, no terminal.
+
+- On every hourly check the mail monitor first looks back at the cards it pushed in the last 14 days (`MAIL_MONITOR_FEEDBACK_DAYS`), reads your 👍 and 👎, and stores them as your labels. A tap while the Mac sleeps is not lost; the next check reads it.
+- Only people's reactions count; with both 👍 and 👎 on one card the later one wins; removing the emoji withdraws the label. A label you gave in the terminal with `review` is not changed by emoji.
+- Labels feed straight into judging: the next time the same sender writes, the memory given to the model says how many of their mails you marked important or not, and how each was judged and what you said; a few of your recent corrections on other mail come along as examples. The prompt tells the model to weigh your feedback above its own earlier verdicts, while still pushing a mail that really has a deadline or needs a reply.
+- The same labels feed `eval`.
+
+Needs: pushing through notify-hub 0.4 or later (it returns the Lark message id and reads reactions), and the `im:message.reactions:read` permission for the app in the Lark developer console, with a new version published. `mail-monitor notify-test` sends a test card; tap 👍 and run the `notify-hub reactions …` command it prints, and if the emoji comes back, it works. Digest cards hold several mails and take no emoji feedback.
+
 ## Evaluation: how accurate is it
 
 An agent project without numbers does not hold up, so a minimal evaluation loop is built in:
 
-1. `mail-monitor review` lists the latest verdicts one by one (the verdict and who made it) and you answer y / n: did the mail really need action? The answers are stored in the same database.
+1. Labels: tap 👍 or 👎 on Lark cards (see the previous section), or run `mail-monitor review`, which lists the latest verdicts one by one (the verdict and who made it) while you answer y / n: did the mail really need action? The answers are stored in the same database.
 2. `mail-monitor eval` turns those answers into
    - **Recall on "needs action"**: of the mail you say needed action, how much was pushed right away (and how many were missed). This is the number that matters most: an extra push is cheap, a missed one is not.
    - **Precision of instant pushes**: how many instant pushes really needed action (and how many were noise).
@@ -225,12 +236,13 @@ pytest
 | `mail_monitor/mailbox.py` | Mail layer: MCP client that starts `mcp-bridge.cjs` and wraps the 5 tools the monitor needs |
 | `mail_monitor/rules.py` | Rules layer: YAML rules evaluated before the model |
 | `mail_monitor/memory.py`, `state.py` | Memory: handled mail, sender identities, thread history and your labels, all in SQLite |
+| `mail_monitor/feedback.py` | Feedback: reads back the 👍 / 👎 you tap on Lark cards and stores them as labels |
 | `mail_monitor/classify.py`, `llm.py`, `claude_cli.py` | Verdicts: prompt, fixed-schema JSON output, Pydantic validation, fallback; `llm.py` is the API-key version, `claude_cli.py` the Claude subscription version |
 | `mail_monitor/pipeline.py` | One complete check from fetch to record |
 | `mail_monitor/notify.py`, `render.py` | Push: console / notify-hub / group-bot webhook / app bot; message text and card title and body |
 | `mail_monitor/cli.py` | Command line |
 | `scripts/` | `install.sh` (environment), `launchd.sh` (scheduling) |
-| `tests/` | The fake thunderbird-mcp (`fake_server.py`), a bridge whose Thunderbird is closed (`dead_bridge.py`), a fake `claude` command (`fake_claude.py`), a fake `notify-hub` command (`fake_notify_hub.py`) and 99 tests |
+| `tests/` | The fake thunderbird-mcp (`fake_server.py`), a bridge whose Thunderbird is closed (`dead_bridge.py`), a fake `claude` command (`fake_claude.py`), a fake `notify-hub` command (`fake_notify_hub.py`) and 161 tests |
 | `docs/` | Architecture, model backends, FAQ |
 
 `tests/fake_server.py` copies the tool names, parameters and return shapes of upstream v0.9.2, so the whole pipeline runs in the cloud or in CI; switching to the real bridge is only a different start command.

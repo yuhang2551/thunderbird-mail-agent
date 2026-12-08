@@ -200,11 +200,22 @@ mail-monitor lark-chats --email 你的邮箱
 
 各个模型后端分别发给谁、怎么让某个邮箱完全不经过模型，见[模型后端](docs/model-backends.md#数据去哪了)。
 
+## 在 Lark 里反馈：👍 👎
+
+即时推送的每张卡片对应一封邮件。觉得它推得对、确实重要，在卡片上点 👍；觉得不用推给你，点 👎。不用打字，也不用开终端。
+
+- 每小时巡检时，邮件监控先回头看最近 14 天推出去的卡片（`MAIL_MONITOR_FEEDBACK_DAYS` 可改），读你点的 👍 👎，存成你的标注。Mac 睡着时点的也不会丢，下次巡检就读到。
+- 只认人点的；同一张卡 👍 👎 都点了，以最后点的为准；取消表情，标注也撤回。终端里 `review` 标过的，表情不再改它。
+- 标注马上用在判断里：同一个发件人再来信时，给模型的记忆里写着「收件人反馈过几封重要、几封不重要」，以及那几封当时怎么判、你怎么说；你最近纠正过的别的邮件也附上几封当例子。提示词要求模型把你的反馈看得比它之前的判断更重，但这封真有截止日期或要回复时照样推。
+- 同样的标注也进 `eval` 算准确率。
+
+需要：推送走 notify-hub 0.4 以上（它能交回 Lark 消息 id、读表情回应），并在 Lark 开发者后台给应用开 `im:message.reactions:read` 权限、发布新版本。`mail-monitor notify-test` 发一张测试卡，点个 👍，再用它打印的 `notify-hub reactions …` 命令能读回来，就通了。汇总卡片一张里有好几封，不收表情反馈。
+
 ## 评测：它判得准不准
 
 Agent 项目没有数字站不住脚，所以带了一个最小的评测闭环：
 
-1. `mail-monitor review`：把最近判断过的邮件一封封列出来（它的判断、谁定的），你回答 y / n（到底要不要管）。答案存进同一个数据库。
+1. 标注：在 Lark 卡片上点 👍 👎（见上一节），或者用 `mail-monitor review` 把最近判断过的邮件一封封列出来（它的判断、谁定的），你回答 y / n（到底要不要管）。答案存进同一个数据库。
 2. `mail-monitor eval`：用这些答案算
    - **需要处理的召回**：你认为要管的邮件里，有多少被即时推送了（漏推几封）。这是最要紧的数字，宁可多推也不能漏。
    - **即时推送的精确**：即时推送里有多少真的要管（噪声几封）。
@@ -225,12 +236,13 @@ pytest
 | `mail_monitor/mailbox.py` | 邮件层：MCP 客户端，启动 `mcp-bridge.cjs`，只封装监控要用的 5 个工具 |
 | `mail_monitor/rules.py` | 规则层：YAML 规则，先于模型执行 |
 | `mail_monitor/memory.py`、`state.py` | 记忆：SQLite 里的已处理邮件、发件人身份、同一话题的历史、你的标注 |
+| `mail_monitor/feedback.py` | 反馈：读回你在 Lark 卡片上点的 👍 👎，存成标注 |
 | `mail_monitor/classify.py`、`llm.py`、`claude_cli.py` | 判断：提示词、固定 schema 的 JSON 输出、Pydantic 校验、保底；`llm.py` 是 API key 版，`claude_cli.py` 是 Claude 订阅版 |
 | `mail_monitor/pipeline.py` | 一次巡检的全过程 |
 | `mail_monitor/notify.py`、`render.py` | 推送：终端 / notify-hub / 群机器人 webhook / 应用机器人；推送文本和卡片的标题、正文 |
 | `mail_monitor/cli.py` | 命令行 |
 | `scripts/` | `install.sh`（装环境）、`launchd.sh`（定时任务） |
-| `tests/` | 假的 thunderbird-mcp（`fake_server.py`）、Thunderbird 没开时的 bridge（`dead_bridge.py`）、假的 claude 命令（`fake_claude.py`）、假的 notify-hub 命令（`fake_notify_hub.py`）和 99 个测试 |
+| `tests/` | 假的 thunderbird-mcp（`fake_server.py`）、Thunderbird 没开时的 bridge（`dead_bridge.py`）、假的 claude 命令（`fake_claude.py`）、假的 notify-hub 命令（`fake_notify_hub.py`）和 161 个测试 |
 | `docs/` | 架构说明、模型后端、常见问题 |
 
 `tests/fake_server.py` 照抄上游 v0.9.2 的工具名、参数和返回结构，所以能在云端或 CI 里跑通整条流水线；换成真 bridge 只是换一个启动命令。

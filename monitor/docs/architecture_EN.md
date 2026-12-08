@@ -135,6 +135,7 @@ Before each verdict, `memory.recall` pulls two things from the database:
 
 - **A note on the sender**: their identity and who set it, how many messages they sent before and how many needed action, and what the last 3 said.
 - **The same thread**: the last 3 messages with the same thread id in the same folder, or with the same subject in the same account once prefixes such as Re:, Fwd: and 回复： are stripped. (The add-on's thread ids are only unique within a folder, so they are always used together with the folder.)
+- **Your feedback**: how many of this sender's mails you marked important or not, with each history line reading "judged then: …; your feedback: …"; plus up to 5 of your recent corrections on other mail (where your label differs from the verdict) as examples. Labels come from 👍 and 👎 on Lark cards (`feedback.py` reads them at the start of every check through notify-hub 0.4's `reactions`) or from `review` in the terminal.
 
 That becomes a short block in the prompt (the program writes it in Chinese), for example:
 
@@ -148,7 +149,7 @@ That becomes a short block in the prompt (the program writes it in Chinese), for
                                             ← advisor wants the updated numbers by Friday (needed action)
 ```
 
-Now the model can tell that "this one is chasing the thing from last time". Memory is only a reference: the prompt says the message's own content decides whether it needs action, and the body wins when it contradicts the remembered identity.
+Now the model can tell that "this one is chasing the thing from last time", and also that "you find this sender's bulk mail noisy". Memory is only a reference, and your feedback weighs more than the model's earlier verdicts: the prompt says the message's own content decides whether it needs action, and the body wins when it contradicts the remembered identity.
 
 A sender's identity has three sources, from highest to lowest priority: what you set with `mail-monitor sender-set`, a `who` written in a rule, and the model's verdict (stored only at confidence 0.6 or above). A lower source never overwrites a higher one, and `mail-monitor senders` shows who set each identity.
 
@@ -217,7 +218,7 @@ A sender's identity has three sources, from highest to lowest priority: what you
 
 ## 10. How do you know it judges well
 
-`mail-monitor review` lists recent verdicts one by one and you answer whether each really needed action; `mail-monitor eval` turns those answers into two numbers: how much of the mail you say needed action was pushed right away (recall, the misses), and how many instant pushes really needed action (precision, the noise). After changing a rule or the prompt, run `eval` again to see whether the numbers improved. See the [README](../README_EN.md#evaluation-how-accurate-is-it).
+You tap 👍 or 👎 on Lark cards, or `mail-monitor review` lists recent verdicts one by one and you answer whether each really needed action; `mail-monitor eval` turns those answers into two numbers: how much of the mail you say needed action was pushed right away (recall, the misses), and how many instant pushes really needed action (precision, the noise). After changing a rule or the prompt, run `eval` again to see whether the numbers improved. See the [README](../README_EN.md#evaluation-how-accurate-is-it).
 
 ## 11. Where to start when adding something
 
