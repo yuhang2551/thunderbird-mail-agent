@@ -63,6 +63,8 @@ class Settings(BaseModel):
     quiet_hours: str = "23:00-08:00"
     notify_backend: NotifyBackend = "console"
     notify_hub_bin: str = "notify-hub"  # notify_hub 推送调用的命令；launchd 下找不到时写完整路径
+    # 你在 Lark 推送卡片上点的 👍 👎，每次巡检回头读最近这么多天的推送（只有 notify_hub 推送能读，要 notify-hub 0.4）
+    feedback_days: int = 14
     lark_domain: str = "https://open.larksuite.com"  # 飞书国内版改成 https://open.feishu.cn
     lark_webhook_url: str | None = None
     lark_webhook_secret: str | None = None
@@ -218,6 +220,7 @@ ENV_MAP: dict[str, str] = {
     "MAIL_MONITOR_QUIET_HOURS": "quiet_hours",
     "MAIL_MONITOR_NOTIFY": "notify_backend",
     "MAIL_MONITOR_NOTIFY_HUB_BIN": "notify_hub_bin",
+    "MAIL_MONITOR_FEEDBACK_DAYS": "feedback_days",
     "LARK_DOMAIN": "lark_domain",
     "LARK_WEBHOOK_URL": "lark_webhook_url",
     "LARK_WEBHOOK_SECRET": "lark_webhook_secret",

@@ -51,7 +51,9 @@ class Push:
 class Notifier(Protocol):
     name: str
 
-    async def send(self, push: Push) -> None: ...
+    async def send(self, push: Push) -> str | None:
+        """发出去。能拿到 Lark 消息 id 就返回它（以后读你点的表情回应用），拿不到返回 None。"""
+        ...
 
 
 class ConsoleNotifier:
@@ -61,11 +63,12 @@ class ConsoleNotifier:
         self.sent: list[str] = []
         self.pushes: list[Push] = []
 
-    async def send(self, push: Push) -> None:
+    async def send(self, push: Push) -> str | None:
         self.sent.append(push.text)
         self.pushes.append(push)
         print("─" * 40)
         print(push.text)
+        return None
 
 
 _INSTALL_HINT = (
@@ -86,16 +89,42 @@ class NotifyHubNotifier:
         self.binary = resolve_binary(binary)
         self.timeout = timeout
         self.last_output = ""  # notify-hub 最后一次说了什么，notify-test 打印给你看
+        self.json_ok = True  # notify-hub 0.4 起认 --json（交回消息 id）；旧版不认，就退回不带 --json 发
 
-    def command(self, push: Push) -> list[str]:
+    def command(self, push: Push, *, as_json: bool | None = None) -> list[str]:
+        as_json = self.json_ok if as_json is None else as_json
         # 标题放在 -- 后面，以 - 开头也不会被当成选项
-        return [self.binary, "send", "--body", "-", "--level", push.level, "--source", self.source, "--", push.title]
+        return [
+            self.binary, "send", "--body", "-", "--level", push.level, "--source", self.source,
+            *(["--json"] if as_json else []), "--", push.title,
+        ]
 
-    async def send(self, push: Push) -> None:
+    async def send(self, push: Push) -> str | None:
+        code, output = await self._send(push, as_json=self.json_ok)
+        if code == 2 and self.json_ok and "--json" in output:
+            # notify-hub 还是 0.3：不认 --json。照旧发，只是拿不到消息 id，表情反馈要等它升级到 0.4
+            log.warning("notify-hub 不认 --json（旧于 0.4），这条推送拿不到消息 id")
+            self.json_ok = False
+            code, output = await self._send(push, as_json=False)
+        self.last_output = output
+        if code != 0:
+            raise NotifyError(f"notify-hub 退出码 {code}：{output[:200]}")
+        log.debug("notify-hub：%s", output)  # notify-test 会把它打出来，巡检时用 -v 才看得到
+        if self.json_ok:
+            for line in reversed(output.splitlines()):
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(data, dict):
+                    return data.get("message_id") or None
+        return None
+
+    async def _send(self, push: Push, *, as_json: bool) -> tuple[int, str]:
         env = {**os.environ, "PYTHONUTF8": "1"}  # launchd 下没有 LANG，中文照样按 UTF-8 传
         try:
             process = await asyncio.create_subprocess_exec(
-                *self.command(push),
+                *self.command(push, as_json=as_json),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -109,10 +138,41 @@ class NotifyHubNotifier:
             process.kill()
             await process.wait()
             raise NotifyError(f"notify-hub {self.timeout:.0f} 秒没有返回") from None
-        self.last_output = (stdout + stderr).decode("utf-8", errors="replace").strip()
-        if process.returncode != 0:
-            raise NotifyError(f"notify-hub 退出码 {process.returncode}：{self.last_output[:200]}")
-        log.debug("notify-hub：%s", self.last_output)  # notify-test 会把它打出来，巡检时用 -v 才看得到
+        return process.returncode or 0, (stdout + stderr).decode("utf-8", errors="replace").strip()
+
+    async def reactions(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """读这些推送上的表情回应（notify-hub reactions --json，0.4 起有）。返回 {消息 id: {"reactions": [...]} 或 {"error": ...}}。
+        读不了（notify-hub 太旧、没开 im:message.reactions:read、连不上）抛 NotifyError。"""
+        if not message_ids:
+            return {}
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        try:
+            process = await asyncio.create_subprocess_exec(
+                self.binary, "reactions", "--json", "--", *message_ids,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+            )
+        except OSError as exc:
+            raise NotifyError(f"运行不了 {self.binary}：{exc}。{_INSTALL_HINT}") from exc
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), self.timeout)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise NotifyError(f"notify-hub reactions {self.timeout:.0f} 秒没有返回") from None
+        out = stdout.decode("utf-8", errors="replace").strip()
+        err = stderr.decode("utf-8", errors="replace").strip()
+        try:
+            data = json.loads(out.splitlines()[-1]) if out else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            if process.returncode == 2:
+                raise NotifyError("notify-hub 还没有 reactions 命令：升级到 0.4（uv tool upgrade notify-hub）")
+            raise NotifyError(f"notify-hub reactions 退出码 {process.returncode}：{(err or out)[:200]}")
+        if process.returncode != 0 and all("error" in v for v in data.values() if isinstance(v, dict)):
+            first = next((v.get("error") for v in data.values() if isinstance(v, dict)), "") or err
+            raise NotifyError(f"读不了表情回应：{str(first)[:200]}")
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
 
     def version(self) -> str:
         """doctor 用：notify-hub 装好了没有，是哪个版本。不联网。"""
@@ -148,7 +208,7 @@ class LarkWebhookNotifier:
             body["sign"] = lark_webhook_sign(self.secret, ts)
         return body
 
-    async def send(self, push: Push) -> None:
+    async def send(self, push: Push) -> str | None:
         try:
             response = await self._client.post(self.url, json=self.payload(push.text))
         except httpx.HTTPError as exc:
@@ -198,7 +258,7 @@ class LarkAppNotifier:
             raise NotifyError("tenant_access_token 为空")
         return self._token
 
-    async def send(self, push: Push) -> None:
+    async def send(self, push: Push) -> str | None:
         if not self.receive_id:
             raise NotifyError("没有设置 LARK_RECEIVE_ID（用 mail-monitor lark-chats 查群 id，或 --email 查 open_id）")
         token = await self._tenant_token()

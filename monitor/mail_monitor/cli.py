@@ -115,6 +115,8 @@ def doctor() -> None:
             typer.echo(f"✅ 推送：notify_hub（{hub_version}，{notifier.binary}）")
             if re.search(r"\b0\.[0-2]\.\d", hub_version):
                 typer.echo("⚠️  notify-hub 还是 0.2 版：它自己还有一套免打扰和定时任务。按它 README 里「从 0.2 升级」的步骤升到 0.3")
+            elif re.search(r"\b0\.3\.\d", hub_version):
+                typer.echo("⚠️  notify-hub 0.3 交不回消息 id：推送照常，但读不了你在卡片上点的 👍 👎。升级：uv tool upgrade notify-hub")
         else:
             typer.echo(f"✅ 推送：{notifier.name}")
     except NotifyError as exc:
@@ -349,20 +351,24 @@ def notify_test(text: str = typer.Argument("邮箱监控 Agent 测试消息 ✅"
     async def go() -> str:
         notifier = build_notifier(settings)
         try:
-            await notifier.send(Push.plain(text))
-            return getattr(notifier, "last_output", "")
+            message_id = await notifier.send(Push.plain(text))
+            return message_id, getattr(notifier, "last_output", "")
         finally:
             close = getattr(notifier, "aclose", None)
             if close:
                 await close()
 
     try:
-        output = asyncio.run(go())
+        message_id, output = asyncio.run(go())
     except NotifyError as exc:
         typer.echo(f"❌ {exc}")
         raise typer.Exit(code=1)
-    # 用 notify-hub 时把它的原话打出来：重试过几次也写在里面
-    typer.echo(f"notify-hub：{output}" if output else f"✅ 已通过 {settings.notify_backend} 发送")
+    if message_id:
+        typer.echo(f"✅ 已通过 {settings.notify_backend} 推送（Lark 消息 id {message_id}）")
+        typer.echo(f"   在这张卡上点个 👍，再运行 notify-hub reactions {message_id}，能读回来表情反馈就通了")
+    else:
+        # 用旧版 notify-hub 时把它的原话打出来：重试过几次也写在里面
+        typer.echo(f"notify-hub：{output}" if output else f"✅ 已通过 {settings.notify_backend} 发送")
 
 
 if __name__ == "__main__":  # pragma: no cover
